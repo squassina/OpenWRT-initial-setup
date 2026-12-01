@@ -70,8 +70,8 @@
 #   IOT_RADIO='radio1'       (default: HOME_RADIO_2G)
 #   ALLOW_HOME_TO_IOT=0
 #   ALLOW_HOME_TO_XBOX=0
-#   SQM_ENABLED=0            (1 = shape now; default installs SQM disabled)
-#   SQM_UPLOAD=92000         (kbit/s, ~92% of a 100 Mbps uplink)
+#   SQM_ENABLED=1            (0 = install SQM disabled, to measure without it)
+#   SQM_UPLOAD=105000        (kbit/s, ~92% of the measured 114 Mbps uplink)
 #   SQM_DOWNLOAD=0           (kbit/s, 0 = no download shaping)
 #   SQM_INTERFACE=           (default: pppoe-wan for PPPoE, else network.wan.device)
 #
@@ -127,11 +127,11 @@ WIFI_COUNTRY="${WIFI_COUNTRY:-$(uci -q get "wireless.$HOME_RADIO_5G.country" || 
 ALLOW_HOME_TO_IOT="${ALLOW_HOME_TO_IOT:-0}"
 ALLOW_HOME_TO_XBOX="${ALLOW_HOME_TO_XBOX:-0}"
 
-# SQM (CAKE). Installed disabled by default so the link can be measured
-# without it first. Download 0 = not shaped: 1 Gbps ingress shaping is
-# CPU-bound on the IPQ8074; enable (~850000) only if the test shows bloat.
-SQM_ENABLED="${SQM_ENABLED:-0}"
-SQM_UPLOAD="${SQM_UPLOAD:-92000}"
+# SQM (CAKE). Values tuned on the 1000/100 Mbps link (114 Mbps measured up):
+# upload 105000 gave +0 ms upload bloat at ~97 Mbps. Download 0 = not shaped:
+# it only showed +3..+7 ms, and 1 Gbps ingress shaping is CPU-bound on IPQ8074.
+SQM_ENABLED="${SQM_ENABLED:-1}"
+SQM_UPLOAD="${SQM_UPLOAD:-105000}"
 SQM_DOWNLOAD="${SQM_DOWNLOAD:-0}"
 if [ "$(uci -q get network.wan.proto || true)" = "pppoe" ]; then
     SQM_INTERFACE="${SQM_INTERFACE:-pppoe-wan}"

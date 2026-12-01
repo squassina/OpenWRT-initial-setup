@@ -95,8 +95,8 @@ The script can run on a freshly reset router and can be re-run safely on an alre
    | `IOT_RADIO` | `HOME_RADIO_2G` | Must be a 2.4 GHz radio. |
    | `ALLOW_HOME_TO_IOT` / `ALLOW_HOME_TO_XBOX` | `0` | `1` lets HOME open connections to IoT/Xbox. |
    | `LAN_PORT_1..3` / `XBOX_PORT` | `lan1..3` / `lan4` | DSA port names |
-   | `SQM_ENABLED` | `0` | `1` turns shaping on immediately. |
-   | `SQM_UPLOAD` | `92000` | kbit/s, ~92% of a 100 Mbps uplink |
+   | `SQM_ENABLED` | `1` | `0` installs SQM disabled, to measure without it. |
+   | `SQM_UPLOAD` | `105000` | kbit/s, ~92% of the measured 114 Mbps uplink |
    | `SQM_DOWNLOAD` | `0` | kbit/s, `0` = download not shaped |
    | `SQM_INTERFACE` | `pppoe-wan` for PPPoE, else `network.wan.device` | |
 
@@ -128,11 +128,19 @@ The script can run on a freshly reset router and can be re-run safely on an alre
 
    SQM settings: CAKE with `piece_of_cake.qos`, link layer `ethernet` with overhead `44`, and NAT-aware per-host fairness (`nat dual-srchost` / `nat dual-dsthost`).
 
-   SQM is created **disabled** by default, so you can measure the link without it first. Download is not shaped by default: shaping 1 Gbps ingress is CPU-bound on the IPQ8074 (DL-WRX36).
+   SQM is **enabled** by default, with values tuned on a 1000/100 Mbps link (908 / 114 Mbps measured) with the [Waveform bufferbloat test](https://www.waveform.com/tools/bufferbloat):
 
-   Test procedure for a 1000/100 Mbps link:
+   | Setup | Grade | Download | Upload |
+   | --- | --- | --- | --- |
+   | No SQM | A | 908.8 Mbps, +0 ms | 114.2 Mbps, +8 ms |
+   | SQM upload `92000` | A+ | 907.4 Mbps, +1 ms | 83.6 Mbps, +0 ms |
+   | SQM upload `105000` (4 runs) | A / A+ | 900-925 Mbps, +3 to +7 ms | 96-98 Mbps, +0 ms |
 
-   1. Run the [Waveform bufferbloat test](https://www.waveform.com/tools/bufferbloat) with SQM disabled. Note the speeds and the latency under load.
+   Download is not shaped: it only added +3 to +7 ms, and shaping 1 Gbps ingress is CPU-bound on the IPQ8074 (DL-WRX36).
+
+   To re-tune on a different link:
+
+   1. Run the script with `SQM_ENABLED=0`, then run the bufferbloat test. Note the speeds and the latency under load.
    2. Enable SQM:
 
       ```sh
@@ -150,7 +158,9 @@ The script can run on a freshly reset router and can be re-run safely on an alre
       /etc/init.d/sqm restart
       ```
 
-   Base `SQM_UPLOAD` on the **measured** upload, not the contracted one. For example, with 95 Mbps measured, use ~87000-90000.
+   Base `SQM_UPLOAD` on the **measured** upload, not the contracted one: ~90-92% of it. To change it later: `uci set sqm.wan.upload=<kbit/s>; uci commit sqm; /etc/init.d/sqm restart`.
+
+   `/etc/init.d/sqm restart` may print `Cannot find specified qdisc` for `ingress`. This is harmless: with download `0` there is no ingress qdisc to remove.
 
    If you configure PPPoE after running the script, set `uci set sqm.wan.interface=pppoe-wan`.
 
