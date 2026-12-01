@@ -54,15 +54,17 @@
 #   Designed for OpenWrt 25.12+ / DSA.
 #
 # Example:
-#   chmod +x setup-router.sh
-#   HOME_WIFI_KEY='...' IOT_WIFI_KEY='...' sh setup-router.sh
+#   sh setup-router.sh
+#   (prompts for the HOME and IoT Wi-Fi keys; passing HOME_WIFI_KEY /
+#   IOT_WIFI_KEY via the environment also works but lands in shell history)
 #
 # Optional:
 #   HOME_SSID_2G='HOME-2G'
 #   HOME_SSID_5G='HOME-5G'
 #   IOT_SSID='HOME-IOT'
 #   HOME_ENCRYPTION='sae-mixed'
-#   IOT_ENCRYPTION='sae-mixed'
+#   IOT_ENCRYPTION='psk2'
+#   WIFI_COUNTRY='BR'        (default: current radio country; required)
 #   HOME_RADIO_2G='radio1'   (default: auto-detected by band)
 #   HOME_RADIO_5G='radio0'   (default: auto-detected by band)
 #   IOT_RADIO='radio1'       (default: HOME_RADIO_2G)
@@ -82,10 +84,20 @@ HOME_SSID_5G="${HOME_SSID_5G:-HOME-5G}"
 IOT_SSID="${IOT_SSID:-HOME-IOT}"
 
 HOME_ENCRYPTION="${HOME_ENCRYPTION:-sae-mixed}"
-IOT_ENCRYPTION="${IOT_ENCRYPTION:-sae-mixed}"
+# psk2: many IoT devices (ESP8266/ESP32) fail with WPA3/PMF.
+IOT_ENCRYPTION="${IOT_ENCRYPTION:-psk2}"
 
-HOME_KEY="${HOME_WIFI_KEY:-password-home}"
-IOT_KEY="${IOT_WIFI_KEY:-password-iot}"
+read_key() {
+    [ -t 0 ] || { echo "ERROR: $1 not set and no terminal to prompt." >&2; exit 1; }
+    printf '%s: ' "$1" >&2
+    stty -echo
+    read -r k || true
+    stty echo
+    echo "" >&2
+    echo "$k"
+}
+HOME_KEY="${HOME_WIFI_KEY:-$(read_key HOME_WIFI_KEY)}"
+IOT_KEY="${IOT_WIFI_KEY:-$(read_key IOT_WIFI_KEY)}"
 
 # Wi-Fi radio overrides.
 # Default: detected from wireless.<radio>.band ('2g' / '5g'),
@@ -103,6 +115,9 @@ radio_for_band() {
 HOME_RADIO_2G="${HOME_RADIO_2G:-$(radio_for_band 2g)}"
 HOME_RADIO_5G="${HOME_RADIO_5G:-$(radio_for_band 5g)}"
 IOT_RADIO="${IOT_RADIO:-$HOME_RADIO_2G}"
+
+# Regulatory domain (needed for 5 GHz channels/DFS).
+WIFI_COUNTRY="${WIFI_COUNTRY:-$(uci -q get "wireless.$HOME_RADIO_5G.country" || true)}"
 
 # Firewall policy.
 ALLOW_HOME_TO_IOT="${ALLOW_HOME_TO_IOT:-0}"
@@ -200,9 +215,14 @@ for port in "$LAN_PORT_1" "$LAN_PORT_2" "$LAN_PORT_3" "$XBOX_PORT"; do
     [ -e "/sys/class/net/$port" ] || die "DSA port '$port' was not found."
 done
 
+# br-lan.1 = this script already ran; re-running is supported.
 LAN_DEVICE="$(uci -q get network.lan.device || true)"
-[ "$LAN_DEVICE" = "br-lan" ] || die \
-    "Expected network.lan.device=br-lan before installation. Current: ${LAN_DEVICE:-not set}"
+case "$LAN_DEVICE" in
+    br-lan|br-lan.1) ;;
+    *) die "Expected network.lan.device=br-lan or br-lan.1. Current: ${LAN_DEVICE:-not set}" ;;
+esac
+
+[ -n "$WIFI_COUNTRY" ] || die "WIFI_COUNTRY not set and no country on $HOME_RADIO_5G (e.g. WIFI_COUNTRY='BR')."
 
 valid_key "$HOME_KEY" || die "HOME_WIFI_KEY must contain 8-63 characters."
 valid_key "$IOT_KEY" || die "IOT_WIFI_KEY must contain 8-63 characters."
@@ -213,6 +233,7 @@ echo "IoT radio           : $IOT_RADIO"
 echo "HOME SSID 2.4 GHz  : $HOME_SSID_2G"
 echo "HOME SSID 5 GHz    : $HOME_SSID_5G"
 echo "IoT SSID            : $IOT_SSID"
+echo "Wi-Fi country       : $WIFI_COUNTRY"
 echo "Xbox port           : $XBOX_PORT"
 echo ""
 echo "WARNING: LAN4/Xbox will be removed from the normal LAN."
@@ -300,6 +321,13 @@ del wireless.home_2g
 del wireless.home_5g
 del wireless.iot
 
+# Fresh OpenWrt ships radios disabled, with an open "OpenWrt" SSID on lan.
+for radio in "$HOME_RADIO_2G" "$HOME_RADIO_5G" "$IOT_RADIO"; do
+    del "wireless.default_$radio"
+    uci set "wireless.$radio.disabled=0"
+    uci set "wireless.$radio.country=$WIFI_COUNTRY"
+done
+
 # HOME 2.4 GHz
 uci set wireless.home_2g="wifi-iface"
 uci set wireless.home_2g.device="$HOME_RADIO_2G"
@@ -360,9 +388,14 @@ uci set dhcp.lan.force="1"
 # HOME advertises both Pi-hole servers.
 uci add_list dhcp.lan.dhcp_option="6,${DNS1},${DNS2}"
 
-# No IPv6 DHCP/RA from the HOME dnsmasq instance.
-# IPv6 on the main LAN is not forcibly disabled here because this
-# script does not know whether the WAN/ISP requires IPv6.
+# IPv6 on HOME: keep OpenWrt's RA/DHCPv6 defaults (del above wiped them),
+# but do not advertise the router as IPv6 DNS, so Pi-hole stays the only resolver.
+uci set dhcp.lan.dhcpv6="server"
+uci set dhcp.lan.ra="server"
+uci add_list dhcp.lan.ra_flags="managed-config"
+uci add_list dhcp.lan.ra_flags="other-config"
+uci set dhcp.lan.dns_service="0"
+uci set dhcp.lan.ra_dns="0"
 
 # IoT DHCP.
 del dhcp.iot
@@ -511,14 +544,6 @@ uci set firewall.iot_block_ipv6_input.family="ipv6"
 uci set firewall.iot_block_ipv6_input.proto="all"
 uci set firewall.iot_block_ipv6_input.target="DROP"
 
-uci set firewall.iot_block_ipv6_lan="rule"
-uci set firewall.iot_block_ipv6_lan.name="Block-IoT-IPv6-LAN"
-uci set firewall.iot_block_ipv6_lan.src="iot"
-uci set firewall.iot_block_ipv6_lan.dest="lan"
-uci set firewall.iot_block_ipv6_lan.family="ipv6"
-uci set firewall.iot_block_ipv6_lan.proto="all"
-uci set firewall.iot_block_ipv6_lan.target="DROP"
-
 uci set firewall.iot_block_ipv6_wan="rule"
 uci set firewall.iot_block_ipv6_wan.name="Block-IoT-IPv6-WAN"
 uci set firewall.iot_block_ipv6_wan.src="iot"
@@ -533,14 +558,6 @@ uci set firewall.xbox_block_ipv6_input.src="xbox"
 uci set firewall.xbox_block_ipv6_input.family="ipv6"
 uci set firewall.xbox_block_ipv6_input.proto="all"
 uci set firewall.xbox_block_ipv6_input.target="DROP"
-
-uci set firewall.xbox_block_ipv6_lan="rule"
-uci set firewall.xbox_block_ipv6_lan.name="Block-Xbox-IPv6-LAN"
-uci set firewall.xbox_block_ipv6_lan.src="xbox"
-uci set firewall.xbox_block_ipv6_lan.dest="lan"
-uci set firewall.xbox_block_ipv6_lan.family="ipv6"
-uci set firewall.xbox_block_ipv6_lan.proto="all"
-uci set firewall.xbox_block_ipv6_lan.target="DROP"
 
 uci set firewall.xbox_block_ipv6_wan="rule"
 uci set firewall.xbox_block_ipv6_wan.name="Block-Xbox-IPv6-WAN"
@@ -591,15 +608,6 @@ uci set firewall.iot_dns2.target="ACCEPT"
 # DNS redirect is implemented by the generated nftables drop-in below.
 # Do not use src_dip with multiple negated addresses: fw4/UCI rejects it.
 
-uci set firewall.iot_block_lan_dot="rule"
-uci set firewall.iot_block_lan_dot.name="Block-IoT-LAN-DNS-over-TLS"
-uci set firewall.iot_block_lan_dot.src="iot"
-uci set firewall.iot_block_lan_dot.dest="lan"
-uci set firewall.iot_block_lan_dot.dest_port="853"
-uci set firewall.iot_block_lan_dot.proto="tcp udp"
-uci set firewall.iot_block_lan_dot.family="ipv4"
-uci set firewall.iot_block_lan_dot.target="REJECT"
-
 uci set firewall.iot_block_dot="rule"
 uci set firewall.iot_block_dot.name="Block-IoT-External-DNS-over-TLS"
 uci set firewall.iot_block_dot.src="iot"
@@ -633,15 +641,6 @@ uci set firewall.xbox_dns2.target="ACCEPT"
 
 # DNS redirect is implemented by the generated nftables drop-in below.
 # Do not use src_dip with multiple negated addresses: fw4/UCI rejects it.
-
-uci set firewall.xbox_block_lan_dot="rule"
-uci set firewall.xbox_block_lan_dot.name="Block-Xbox-LAN-DNS-over-TLS"
-uci set firewall.xbox_block_lan_dot.src="xbox"
-uci set firewall.xbox_block_lan_dot.dest="lan"
-uci set firewall.xbox_block_lan_dot.dest_port="853"
-uci set firewall.xbox_block_lan_dot.proto="tcp udp"
-uci set firewall.xbox_block_lan_dot.family="ipv4"
-uci set firewall.xbox_block_lan_dot.target="REJECT"
 
 uci set firewall.xbox_block_dot="rule"
 uci set firewall.xbox_block_dot.name="Block-Xbox-External-DNS-over-TLS"
@@ -705,7 +704,7 @@ echo ""
 echo "--- IP addresses ---"
 ip addr show br-lan || true
 ip addr show br-lan.1 || true
-ip addr show br-lan.21 || true
+ip addr show "br-lan.$XBOX_VLAN" || true
 ip addr show br-iot || true
 
 echo ""
@@ -732,7 +731,7 @@ uci show wireless.iot | grep -v '\.key=' || true
 echo ""
 echo "--- Firewall ---"
 uci show firewall | grep -E \
-    'firewall\.(iot|xbox|lan_iot|lan_xbox|iot_wan|xbox_wan|iot_redirect_dns|xbox_redirect_dns)' || true
+    'firewall\.(iot|xbox|lan_iot|lan_xbox|iot_wan|xbox_wan)' || true
 
 echo ""
 echo "--- Effective DHCP ranges ---"
@@ -759,9 +758,6 @@ uci -q get dhcp.xbox.ra || true
 
 echo ""
 echo "--- DNS redirect configuration ---"
-echo "Legacy UCI redirect sections (should be absent):"
-uci show firewall | grep -E 'firewall\.(iot_redirect_dns|xbox_redirect_dns)' || \
-    echo "  none"
 echo "nftables drop-in:"
 if [ -f /etc/nftables.d/91-iot-xbox-dns-redirect.nft ]; then
     sed 's/^/  /' /etc/nftables.d/91-iot-xbox-dns-redirect.nft
@@ -817,7 +813,7 @@ echo "  - No DNS query should fail merely because the client has a fixed DNS."
 echo ""
 echo "Packet-level verification from the router while testing:"
 echo "  tcpdump -ni br-iot 'udp port 53 or tcp port 53'"
-echo "  tcpdump -ni br-lan.21 'udp port 53 or tcp port 53'"
+echo "  tcpdump -ni br-lan.$XBOX_VLAN 'udp port 53 or tcp port 53'"
 echo ""
 echo "nftables counters:"
 echo "  nft list chain inet fw4 dstnat"
@@ -861,6 +857,8 @@ echo ""
 echo "Pi-hole:"
 echo "  $DNS1"
 echo "  $DNS2"
+echo "  Set Settings > DNS > 'Permit all origins' on both Pi-holes,"
+echo "  or queries from $IOT_NET / $XBOX_NET are refused."
 echo ""
 echo "Backup:"
 echo "  $BACKUP_DIR"
