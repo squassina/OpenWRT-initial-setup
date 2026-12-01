@@ -63,9 +63,9 @@
 #   IOT_SSID='HOME-IOT'
 #   HOME_ENCRYPTION='sae-mixed'
 #   IOT_ENCRYPTION='sae-mixed'
-#   HOME_RADIO_2G='radio0'
-#   HOME_RADIO_5G='radio1'
-#   IOT_RADIO='radio0'
+#   HOME_RADIO_2G='radio1'   (default: auto-detected by band)
+#   HOME_RADIO_5G='radio0'   (default: auto-detected by band)
+#   IOT_RADIO='radio1'       (default: HOME_RADIO_2G)
 #   ALLOW_HOME_TO_IOT=0
 #   ALLOW_HOME_TO_XBOX=0
 #
@@ -88,11 +88,20 @@ HOME_KEY="${HOME_WIFI_KEY:-password-home}"
 IOT_KEY="${IOT_WIFI_KEY:-password-iot}"
 
 # Wi-Fi radio overrides.
-# On the Dynalink DL-WRX36 these are normally:
-#   radio0 = 2.4 GHz
-#   radio1 = 5 GHz
-HOME_RADIO_2G="${HOME_RADIO_2G:-radio0}"
-HOME_RADIO_5G="${HOME_RADIO_5G:-radio1}"
+# Default: detected from wireless.<radio>.band ('2g' / '5g'),
+# because radio numbering differs per device (on the DL-WRX36,
+# radio0 = 5 GHz and radio1 = 2.4 GHz).
+radio_for_band() {
+    for r in $(uci -q show wireless | sed -n 's/^wireless\.\([^.=]*\)=wifi-device$/\1/p'); do
+        if [ "$(uci -q get "wireless.$r.band")" = "$1" ]; then
+            echo "$r"
+            return 0
+        fi
+    done
+    return 0
+}
+HOME_RADIO_2G="${HOME_RADIO_2G:-$(radio_for_band 2g)}"
+HOME_RADIO_5G="${HOME_RADIO_5G:-$(radio_for_band 5g)}"
 IOT_RADIO="${IOT_RADIO:-$HOME_RADIO_2G}"
 
 # Firewall policy.
@@ -181,6 +190,11 @@ done
 for radio in "$HOME_RADIO_2G" "$HOME_RADIO_5G" "$IOT_RADIO"; do
     uci -q get "wireless.$radio" >/dev/null || die "Wi-Fi radio '$radio' does not exist."
 done
+
+# Catch swapped overrides: 2.4 GHz SSIDs must land on a 2g radio, 5 GHz on 5g.
+[ "$(uci -q get "wireless.$HOME_RADIO_2G.band")" = "2g" ] || die "HOME_RADIO_2G='$HOME_RADIO_2G' is not a 2g radio."
+[ "$(uci -q get "wireless.$HOME_RADIO_5G.band")" = "5g" ] || die "HOME_RADIO_5G='$HOME_RADIO_5G' is not a 5g radio."
+[ "$(uci -q get "wireless.$IOT_RADIO.band")" = "2g" ] || die "IOT_RADIO='$IOT_RADIO' is not a 2g radio."
 
 for port in "$LAN_PORT_1" "$LAN_PORT_2" "$LAN_PORT_3" "$XBOX_PORT"; do
     [ -e "/sys/class/net/$port" ] || die "DSA port '$port' was not found."
