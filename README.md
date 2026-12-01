@@ -1,5 +1,17 @@
 # OpenWrt Script Execution via SSH
 
+`setup-router-home-iot-xbox.sh` configures an OpenWrt 25.12+ (DSA) router with three networks:
+
+| Network | Subnet | Access |
+| --- | --- | --- |
+| HOME | `192.168.1.0/24` | Wi-Fi 2.4 GHz + 5 GHz, LAN1-LAN3 |
+| IoT | `192.168.50.0/24` | Wi-Fi 2.4 GHz only, client isolation |
+| Xbox | `192.168.51.0/24` (VLAN 21) | LAN4 only |
+
+IoT and Xbox reach the internet and the Pi-hole DNS servers (`192.168.1.3`, `192.168.1.4`) only. They cannot reach HOME.
+
+The script can run on a freshly reset router and can be re-run safely on an already configured one.
+
 ## Preparation
 
 1. **Send the script to the OpenWrt router**
@@ -7,13 +19,13 @@
    Run **on your computer**:
 
    ```bash
-   scp setup-router-home-iot-xbox-dns-redirect-tests.sh root@192.168.1.1:/root/
+   scp setup-router-home-iot-xbox.sh root@192.168.1.1:/root/
    ```
 
    If the file is in your `Downloads` folder:
 
    ```bash
-   scp ~/Downloads/setup-router-home-iot-xbox-dns-redirect-tests.sh root@192.168.1.1:/root/
+   scp ~/Downloads/setup-router-home-iot-xbox.sh root@192.168.1.1:/root/
    ```
 
 ---
@@ -29,7 +41,7 @@
 1. **Confirm that the file was uploaded**
 
    ```sh
-   ls -lh /root/setup-router-home-iot-xbox-dns-redirect-tests.sh
+   ls -lh /root/setup-router-home-iot-xbox.sh
    ```
 
 ---
@@ -37,7 +49,7 @@
 1. **Validate syntax before execution**
 
    ```sh
-   sh -n /root/setup-router-home-iot-xbox-dns-redirect-tests.sh
+   sh -n /root/setup-router-home-iot-xbox.sh
    ```
 
    Expected output: none. If an error is returned, **do not execute the script**.
@@ -47,19 +59,60 @@
 1. **Execute the script**
 
    ```sh
-   HOME_WIFI_KEY='YOUR_HOME_PASSWORD' \
-   IOT_WIFI_KEY='YOUR_IOT_PASSWORD' \
+   WIFI_COUNTRY='BR' \
    HOME_SSID_2G='HOME-2G' \
    HOME_SSID_5G='HOME-5G' \
    IOT_SSID='HOME-IOT' \
    sh /root/setup-router-home-iot-xbox.sh
    ```
 
-   The script will back up configuration files before applying any changes. Backups are stored in:
+   The script prompts for the HOME and IoT Wi-Fi keys (8-63 characters) without echoing them. This keeps the keys out of the shell history.
+
+   For non-interactive runs, export `HOME_WIFI_KEY` and `IOT_WIFI_KEY` instead. Without a terminal and without these variables, the script aborts.
+
+   The script backs up configuration files before applying any changes. Backups are stored in:
 
    ```text
    /root/backup/
    ```
+
+   If the script fails, it prints the restore commands for that backup.
+
+---
+
+1. **Options**
+
+   All options are environment variables:
+
+   | Variable | Default | Notes |
+   | --- | --- | --- |
+   | `HOME_WIFI_KEY` / `IOT_WIFI_KEY` | prompted | 8-63 characters |
+   | `WIFI_COUNTRY` | current country of the 5 GHz radio | Required for 5 GHz channels/DFS. The script aborts if none is found. |
+   | `HOME_SSID_2G` / `HOME_SSID_5G` / `IOT_SSID` | `HOME-2G` / `HOME-5G` / `HOME-IOT` | |
+   | `HOME_ENCRYPTION` | `sae-mixed` | WPA2/WPA3 |
+   | `IOT_ENCRYPTION` | `psk2` | Many IoT devices (ESP8266/ESP32) fail with WPA3/PMF. |
+   | `HOME_RADIO_2G` / `HOME_RADIO_5G` | auto-detected | Detected from `wireless.<radio>.band`. |
+   | `IOT_RADIO` | `HOME_RADIO_2G` | Must be a 2.4 GHz radio. |
+   | `ALLOW_HOME_TO_IOT` / `ALLOW_HOME_TO_XBOX` | `0` | `1` lets HOME open connections to IoT/Xbox. |
+   | `LAN_PORT_1..3` / `XBOX_PORT` | `lan1..3` / `lan4` | DSA port names |
+
+   Radio numbering differs per device. On the Dynalink DL-WRX36, `radio0` is 5 GHz and `radio1` is 2.4 GHz. The script aborts if an override points to a radio on the wrong band.
+
+---
+
+1. **What the script changes on Wi-Fi**
+
+   * It enables the radios it uses. Fresh OpenWrt ships them disabled.
+   * It sets the country code on those radios.
+   * It deletes the default `default_radioN` interfaces. These are an open `OpenWrt` SSID on the HOME network.
+
+---
+
+1. **IPv6**
+
+   * **WAN:** not touched. The router keeps IPv6 from the ISP if the ISP provides it.
+   * **HOME:** IPv6 enabled (RA + DHCPv6). The router does not advertise itself as an IPv6 DNS server, so the Pi-holes remain the only resolvers.
+   * **IoT / Xbox:** IPv6 disabled. The firewall drops IPv6 from these networks.
 
 ---
 
@@ -75,14 +128,40 @@
 
 ---
 
+## Pi-hole Requirement
+
+Queries from IoT and Xbox reach the Pi-holes with source addresses in `192.168.50.0/24` and `192.168.51.0/24`. By default, Pi-hole answers only local requests and refuses these.
+
+On **both** Pi-holes, set **Settings → DNS → Permit all origins**. The OpenWrt firewall already limits who can reach them.
+
+---
+
+## Allowing IoT to Reach a HOME Server
+
+`allow-iot-to-port` is a template, not a ready script. It opens one hole in the IoT isolation: IoT devices may reach **one** HOME host (`192.168.1.2`) on **one** TCP port. Typical uses are Home Assistant (`8123`) or an MQTT broker (`1883`, or `8883` with TLS).
+
+Replace both `<port>` with the real port, then paste the commands into the router shell. Each run creates a new rule, so running it twice duplicates the rule.
+
+---
+
 ## DNS Redirect Validation
 
-After running the script, first confirm that the `dstnat` rule was created.
+IoT and Xbox clients with a hardcoded DNS server (for example `8.8.8.8`) are **redirected** to the Pi-hole. Their queries are not dropped.
+
+The flow of a query to `8.8.8.8:53` is:
+
+1. The chain `iot_xbox_dns_redirect` (prerouting, priority `dstnat`) rewrites the destination to `192.168.1.3:53`. This chain comes from the drop-in `/etc/nftables.d/91-iot-xbox-dns-redirect.nft`.
+2. The firewall rule `Allow-IoT-DNS-192.168.1.3` (or `Allow-Xbox-DNS-192.168.1.3`) accepts the redirected query.
+3. Conntrack reverses the change on the reply. The client sees the answer as coming from `8.8.8.8`.
+
+Queries sent directly to `192.168.1.3` or `192.168.1.4` are not redirected. Queries to the router itself (`192.168.50.1:53`, `192.168.51.1:53`) are redirected too.
+
+After running the script, first confirm that the redirect chain was created.
 
 1. **Verify DNAT rules**
 
    ```sh
-   nft list chain inet fw4 dstnat
+   nft list chain inet fw4 iot_xbox_dns_redirect
    ```
 
    Also check:
@@ -91,7 +170,7 @@ After running the script, first confirm that the `dstnat` rule was created.
    fw4 print | grep -E -A5 -B5 'Redirect-(IoT|Xbox)-DNS'
    ```
 
-   A DNS redirection rule targeting the local Pi-hole instance must exist.
+   Four rules must exist: UDP and TCP for IoT, and UDP and TCP for Xbox. All of them target `dnat ip to 192.168.1.3:53`.
 
 ---
 
@@ -104,8 +183,8 @@ After running the script, first confirm that the `dstnat` rule was created.
    Look for rules related to:
 
    ```text
-   dport 53      # DNS
-   dport 853     # DNS-over-TLS
+   dport 53      # DNS to the Pi-holes (accept)
+   dport 853     # DNS-over-TLS to WAN (reject)
    ```
 
 ---
@@ -119,8 +198,8 @@ After running the script, first confirm that the `dstnat` rule was created.
    Look for rules related to:
 
    ```text
-   dport 53      # DNS
-   dport 853     # DNS-over-TLS
+   dport 53      # DNS to the Pi-holes (accept)
+   dport 853     # DNS-over-TLS to WAN (reject)
    ```
 
 ---
@@ -155,7 +234,7 @@ After running the script, first confirm that the `dstnat` rule was created.
 
    ### Expected Result
 
-   All three queries should complete successfully. The device must not return an error simply because it uses an external/static DNS server.
+   All three queries should complete successfully. The device must not return an error simply because it uses an external/static DNS server. The queries must appear in the query log of the Pi-hole at `192.168.1.3`.
 
    ```mermaid
    graph TD
@@ -209,7 +288,7 @@ After running the script, first confirm that the `dstnat` rule was created.
    tcpdump -ni br-iot 'udp port 53 or tcp port 53'
    ```
 
-   For the Xbox VLAN:
+   For the Xbox VLAN (VLAN 21 by default):
 
    ```sh
    tcpdump -ni br-lan.21 'udp port 53 or tcp port 53'
@@ -221,11 +300,7 @@ After running the script, first confirm that the `dstnat` rule was created.
 
 1. **Verify nftables counters**
 
-   After executing test queries, review counter increments:
-
-   ```sh
-   nft list chain inet fw4 dstnat
-   ```
+   The redirect chain has no counters. Check the counters of the forward rules instead. A redirected query is counted by the rule that accepts DNS to `192.168.1.3`.
 
    ```sh
    nft list chain inet fw4 forward_iot
@@ -280,75 +355,85 @@ After running the script, first confirm that the `dstnat` rule was created.
 
 ---
 
- 1. **DNS-over-TLS (DoT) Handling**
+1. **Known Limits**
 
-    DNS-over-TLS utilizes the following ports:
-
-    ```text
-    853/TCP
-    853/UDP
-    ```
-
-    These encrypted connections are intentionally blocked or rejected. Verify with:
-
-    ```sh
-    nft list chain inet fw4 forward_iot
-    ```
-
-    And:
-
-    ```sh
-    nft list chain inet fw4 forward_xbox
-    ```
-
-    Look for rules matching `dport 853`.
+   * **Single redirect target:** redirected queries all go to `192.168.1.3`. If it is down, clients with a hardcoded DNS cannot resolve names. DHCP clients still have `192.168.1.4`.
+   * **Existing connections:** a conntrack entry created before the firewall loaded is not redirected until it expires (about 30-180 s for UDP).
+   * **IPv6 DNS:** hardcoded IPv6 DNS servers are dropped, not redirected, because IPv6 is disabled on IoT/Xbox. Clients fall back to IPv4.
 
 ---
 
- 1. **DNS-over-HTTPS (DoH) Handling**
+1. **DNS-over-TLS (DoT) Handling**
 
-    The current script **does not block DoH over HTTPS/443**.
+   DNS-over-TLS utilizes the following ports:
 
-    The static DNS test scenario covers:
-    * Traditional DNS over UDP/53
-    * Traditional DNS over TCP/53
-    * DNAT redirection to Pi-hole
-    * Manually configured external DNS servers
+   ```text
+   853/TCP
+   853/UDP
+   ```
 
-    It does not intercept or block DoH over HTTPS/443.
+   These encrypted connections to the internet are rejected. Most devices then fall back to port 53, which is redirected. DoT to HOME is already blocked by the zone policy. Verify with:
+
+   ```sh
+   nft list chain inet fw4 forward_iot
+   ```
+
+   And:
+
+   ```sh
+   nft list chain inet fw4 forward_xbox
+   ```
+
+   Look for rules matching `dport 853`.
 
 ---
 
- 1. **Information to Collect for Troubleshooting**
+1. **DNS-over-HTTPS (DoH) Handling**
 
-    If issues arise, collect and provide the output of these commands:
+   The current script **does not block DoH over HTTPS/443**. A device with built-in DoH bypasses the Pi-hole.
 
-    ```sh
-    nft list chain inet fw4 dstnat
-    ```
+   The static DNS test scenario covers:
+   * Traditional DNS over UDP/53
+   * Traditional DNS over TCP/53
+   * DNAT redirection to Pi-hole
+   * Manually configured external DNS servers
 
-    ```sh
-    nft list chain inet fw4 forward_iot
-    ```
+   It does not intercept or block DoH over HTTPS/443.
 
-    ```sh
-    nft list chain inet fw4 forward_xbox
-    ```
+---
 
-    ```sh
-    fw4 print | grep -E -A10 -B10 'Redirect-(IoT|Xbox)-DNS'
-    ```
+1. **Information to Collect for Troubleshooting**
 
-    And capture packets during a static DNS request:
+   If issues arise, collect and provide the output of these commands:
 
-    ```sh
-    tcpdump -ni br-iot 'udp port 53 or tcp port 53'
-    ```
+   ```sh
+   nft list chain inet fw4 iot_xbox_dns_redirect
+   ```
 
-    or:
+   ```sh
+   nft list chain inet fw4 forward_iot
+   ```
 
-    ```sh
-    tcpdump -ni br-lan.21 'udp port 53 or tcp port 53'
-    ```
+   ```sh
+   nft list chain inet fw4 forward_xbox
+   ```
 
-    This helps verify whether outbound requests (`client -> external DNS:53`) are being correctly transformed into `client -> local Pi-hole:53` without triggering a `REJECT` or `DROP`.
+   ```sh
+   fw4 print | grep -E -A10 -B10 'Redirect-(IoT|Xbox)-DNS'
+   ```
+
+   And capture packets during a static DNS request:
+
+   ```sh
+   tcpdump -ni br-iot 'udp port 53 or tcp port 53'
+   ```
+
+   or:
+
+   ```sh
+   tcpdump -ni br-lan.21 'udp port 53 or tcp port 53'
+   ```
+
+   This helps verify whether outbound requests (`client -> external DNS:53`) are being correctly transformed into `client -> local Pi-hole:53` without triggering a `REJECT` or `DROP`.
+
+   If queries reach the Pi-hole but get no answer, check the [Pi-hole Requirement](#pi-hole-requirement).

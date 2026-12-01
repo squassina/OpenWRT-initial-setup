@@ -1,3 +1,29 @@
+# ============================================================
+# Template: allow IoT -> one HOME host on one TCP port
+# ============================================================
+#
+# Opens a single hole in the IoT isolation: IoT devices
+# (192.168.50.0/24) may reach ONE HOME host (192.168.1.2)
+# on ONE TCP port. Direction is IoT -> HOME only.
+#
+# Typical use: sensors/bulbs talking to a server on HOME,
+# e.g. Home Assistant (8123) or an MQTT broker (1883).
+#
+# Without this rule the iot zone has forward=REJECT to lan,
+# so IoT only reaches the internet and the Pi-hole DNS.
+#
+# Usage:
+#   Replace both <port> with the real port, then paste the
+#   commands into the router shell.
+#
+# Notes:
+#   - Each run creates a new anonymous section (uci add):
+#     running it twice duplicates the rule.
+#   - src_ip is redundant: src='iot' already limits the source.
+#   - MQTT over TLS uses 8883. For UDP use proto='tcp udp'.
+#
+# ============================================================
+
 uci add firewall rule
 uci set firewall.@rule[-1].name='Allow-IoT-to-<port>'
 uci set firewall.@rule[-1].src='iot'
