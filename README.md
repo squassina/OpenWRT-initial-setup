@@ -10,6 +10,8 @@
 
 IoT and Xbox reach the internet and the Pi-hole DNS servers (`192.168.1.3`, `192.168.1.4`) only. They cannot reach HOME.
 
+The Xbox reports NAT type **Open** with this setup, without UPnP or port forwards.
+
 The script can run on a freshly reset router and can be re-run safely on an already configured one.
 
 ## Preparation
@@ -80,6 +82,20 @@ The script can run on a freshly reset router and can be re-run safely on an alre
 
 ---
 
+1. **Back up the router off-device**
+
+   `/root/backup/` is lost on a reset or sysupgrade. After the router works, save a full backup on your computer:
+
+   ```bash
+   ssh root@192.168.1.1 'sysupgrade -b -' > openwrt-backup-$(date +%F).tar.gz
+   ```
+
+   Restore it with LuCI (*System → Backup / Flash Firmware → Restore backup*) or with `sysupgrade -r <file>` on the router.
+
+   The backup contains the Wi-Fi keys. **Do not commit it to this repository.**
+
+---
+
 1. **Options**
 
    All options are environment variables:
@@ -135,8 +151,9 @@ The script can run on a freshly reset router and can be re-run safely on an alre
    | No SQM | A | 908.8 Mbps, +0 ms | 114.2 Mbps, +8 ms |
    | SQM upload `92000` | A+ | 907.4 Mbps, +1 ms | 83.6 Mbps, +0 ms |
    | SQM upload `105000` (4 runs) | A / A+ | 900-925 Mbps, +3 to +7 ms | 96-98 Mbps, +0 ms |
+   | SQM upload `105000` + download `850000` (2 runs) | A+ | 357-449 Mbps, +0 ms | 97-99 Mbps, +0 to +1 ms |
 
-   Download is not shaped: it only added +3 to +7 ms, and shaping 1 Gbps ingress is CPU-bound on the IPQ8074 (DL-WRX36).
+   Download is not shaped. Unshaped, it only adds +3 to +7 ms. Shaped at `850000`, the IPQ8074 (DL-WRX36) delivers only 357-449 Mbps. No core saturated during that test (`mpstat`: `%soft` at most ~66% per core), so the limit is probably lock contention on the single CAKE instance on `ifb4wan`, not raw CPU.
 
    To re-tune on a different link:
 
@@ -150,7 +167,7 @@ The script can run on a freshly reset router and can be re-run safely on an alre
       ```
 
    3. Run the test again. Upload latency under load should drop.
-   4. If the download latency under load rose by more than ~10-15 ms in step 1, shape the download too. Watch `htop` during the test: if one core hits 100%, lower the value.
+   4. If the download latency under load rose by more than ~10-15 ms in step 1, try shaping the download too. Compare the measured download with the configured value: on the DL-WRX36, `850000` delivered less than half of it.
 
       ```sh
       uci set sqm.wan.download=850000

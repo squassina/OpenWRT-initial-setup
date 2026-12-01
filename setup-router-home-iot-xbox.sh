@@ -129,7 +129,7 @@ ALLOW_HOME_TO_XBOX="${ALLOW_HOME_TO_XBOX:-0}"
 
 # SQM (CAKE). Values tuned on the 1000/100 Mbps link (114 Mbps measured up):
 # upload 105000 gave +0 ms upload bloat at ~97 Mbps. Download 0 = not shaped:
-# it only showed +3..+7 ms, and 1 Gbps ingress shaping is CPU-bound on IPQ8074.
+# it only showed +3..+7 ms; shaped at 850000 the IPQ8074 delivered 357-449 Mbps.
 SQM_ENABLED="${SQM_ENABLED:-1}"
 SQM_UPLOAD="${SQM_UPLOAD:-105000}"
 SQM_DOWNLOAD="${SQM_DOWNLOAD:-0}"
