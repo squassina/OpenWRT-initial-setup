@@ -70,6 +70,10 @@
 #   IOT_RADIO='radio1'       (default: HOME_RADIO_2G)
 #   ALLOW_HOME_TO_IOT=0
 #   ALLOW_HOME_TO_XBOX=0
+#   SQM_ENABLED=0            (1 = shape now; default installs SQM disabled)
+#   SQM_UPLOAD=92000         (kbit/s, ~92% of a 100 Mbps uplink)
+#   SQM_DOWNLOAD=0           (kbit/s, 0 = no download shaping)
+#   SQM_INTERFACE=           (default: pppoe-wan for PPPoE, else network.wan.device)
 #
 # ============================================================
 
@@ -122,6 +126,18 @@ WIFI_COUNTRY="${WIFI_COUNTRY:-$(uci -q get "wireless.$HOME_RADIO_5G.country" || 
 # Firewall policy.
 ALLOW_HOME_TO_IOT="${ALLOW_HOME_TO_IOT:-0}"
 ALLOW_HOME_TO_XBOX="${ALLOW_HOME_TO_XBOX:-0}"
+
+# SQM (CAKE). Installed disabled by default so the link can be measured
+# without it first. Download 0 = not shaped: 1 Gbps ingress shaping is
+# CPU-bound on the IPQ8074; enable (~850000) only if the test shows bloat.
+SQM_ENABLED="${SQM_ENABLED:-0}"
+SQM_UPLOAD="${SQM_UPLOAD:-92000}"
+SQM_DOWNLOAD="${SQM_DOWNLOAD:-0}"
+if [ "$(uci -q get network.wan.proto || true)" = "pppoe" ]; then
+    SQM_INTERFACE="${SQM_INTERFACE:-pppoe-wan}"
+else
+    SQM_INTERFACE="${SQM_INTERFACE:-$(uci -q get network.wan.device || echo wan)}"
+fi
 
 # Physical DSA ports.
 LAN_PORT_1="${LAN_PORT_1:-lan1}"
@@ -252,6 +268,7 @@ cp \
     /etc/config/dhcp \
     /etc/config/firewall \
     "$BACKUP_DIR"/
+[ -f /etc/config/sqm ] && cp /etc/config/sqm "$BACKUP_DIR"/
 
 echo "Backup saved to: $BACKUP_DIR"
 
@@ -260,7 +277,7 @@ echo "Backup saved to: $BACKUP_DIR"
 # ------------------------------------------------------------
 
 echo ""
-echo "[1/5] Configuring network..."
+echo "[1/6] Configuring network..."
 
 # Remove objects managed by this script.
 del network.xbox_vlan
@@ -304,6 +321,9 @@ uci set network.iot.device="br-iot"
 uci set network.iot.ipaddr="$IOT_ROUTER/24"
 uci set network.iot.ipv6="0"
 
+# Spread packet processing over all CPUs (CAKE itself is single-threaded).
+uci set network.globals.packet_steering="2"
+
 uci commit network
 
 service network reload
@@ -314,7 +334,7 @@ sleep 4
 # ------------------------------------------------------------
 
 echo ""
-echo "[2/5] Configuring Wi-Fi..."
+echo "[2/6] Configuring Wi-Fi..."
 
 # Remove only Wi-Fi interfaces created by this script.
 del wireless.home_2g
@@ -371,7 +391,7 @@ sleep 3
 # ------------------------------------------------------------
 
 echo ""
-echo "[3/5] Configuring DHCP..."
+echo "[3/6] Configuring DHCP..."
 
 # HOME DHCP is intentionally preserved as the main LAN DHCP,
 # but its pool/options are made explicit for repeatability.
@@ -442,7 +462,7 @@ sleep 2
 # ------------------------------------------------------------
 
 echo ""
-echo "[4/5] Configuring firewall..."
+echo "[4/6] Configuring firewall..."
 
 # ============================================================
 # IoT zone
@@ -673,6 +693,10 @@ chain iot_xbox_dns_redirect {
 }
 EOF
 
+# Flow offloading bypasses the qdisc and breaks SQM.
+uci set firewall.@defaults[0].flow_offloading="0"
+uci set firewall.@defaults[0].flow_offloading_hw="0"
+
 uci commit firewall
 
 if command -v fw4 >/dev/null 2>&1; then
@@ -683,11 +707,52 @@ service firewall restart
 sleep 2
 
 # ------------------------------------------------------------
+# SQM
+# ------------------------------------------------------------
+
+echo ""
+echo "[5/6] Configuring SQM..."
+
+# SQM is optional: a missing package or no internet only skips this step.
+if [ ! -x /etc/init.d/sqm ]; then
+    echo "Installing sqm-scripts + luci-app-sqm..."
+    { apk update && apk add sqm-scripts luci-app-sqm; } || true
+fi
+
+if [ -x /etc/init.d/sqm ]; then
+    # Replace every queue (the package ships a sample 'eth1' one).
+    while uci -q delete 'sqm.@queue[0]'; do :; done
+
+    uci set sqm.wan="queue"
+    uci set sqm.wan.enabled="$SQM_ENABLED"
+    uci set sqm.wan.interface="$SQM_INTERFACE"
+    uci set sqm.wan.download="$SQM_DOWNLOAD"
+    uci set sqm.wan.upload="$SQM_UPLOAD"
+    uci set sqm.wan.qdisc="cake"
+    uci set sqm.wan.script="piece_of_cake.qos"
+    uci set sqm.wan.linklayer="ethernet"
+    uci set sqm.wan.overhead="44"
+    uci set sqm.wan.qdisc_advanced="1"
+    uci set sqm.wan.qdisc_really_really_advanced="1"
+    # NAT-aware per-host fairness.
+    uci set sqm.wan.iqdisc_opts="nat dual-dsthost ingress"
+    uci set sqm.wan.eqdisc_opts="nat dual-srchost"
+    uci commit sqm
+
+    /etc/init.d/sqm enable
+    /etc/init.d/sqm restart || true
+    SQM_STATUS="installed, enabled=$SQM_ENABLED"
+else
+    echo "WARNING: sqm-scripts not installed (no internet?). SQM skipped."
+    SQM_STATUS="NOT installed"
+fi
+
+# ------------------------------------------------------------
 # VALIDATION
 # ------------------------------------------------------------
 
 echo ""
-echo "[5/5] Validation..."
+echo "[6/6] Validation..."
 echo ""
 
 echo "--- Interfaces ---"
@@ -831,6 +896,12 @@ for dns in "$DNS1" "$DNS2"; do
 done
 
 echo ""
+echo "--- SQM ---"
+echo "Status: $SQM_STATUS"
+uci -q show sqm.wan || true
+tc -s qdisc show dev "$SQM_INTERFACE" 2>/dev/null | grep -A2 cake || true
+
+echo ""
 echo "--- DSA VLAN state ---"
 if command -v bridge >/dev/null 2>&1; then
     bridge vlan show || true
@@ -859,6 +930,12 @@ echo "  $DNS1"
 echo "  $DNS2"
 echo "  Set Settings > DNS > 'Permit all origins' on both Pi-holes,"
 echo "  or queries from $IOT_NET / $XBOX_NET are refused."
+echo ""
+echo "SQM ($SQM_STATUS):"
+echo "  Interface : $SQM_INTERFACE"
+echo "  Upload    : $SQM_UPLOAD kbit/s"
+echo "  Download  : $SQM_DOWNLOAD kbit/s (0 = not shaped)"
+echo "  Enable    : uci set sqm.wan.enabled=1; uci commit sqm; /etc/init.d/sqm restart"
 echo ""
 echo "Backup:"
 echo "  $BACKUP_DIR"

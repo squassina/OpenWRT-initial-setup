@@ -95,6 +95,10 @@ The script can run on a freshly reset router and can be re-run safely on an alre
    | `IOT_RADIO` | `HOME_RADIO_2G` | Must be a 2.4 GHz radio. |
    | `ALLOW_HOME_TO_IOT` / `ALLOW_HOME_TO_XBOX` | `0` | `1` lets HOME open connections to IoT/Xbox. |
    | `LAN_PORT_1..3` / `XBOX_PORT` | `lan1..3` / `lan4` | DSA port names |
+   | `SQM_ENABLED` | `0` | `1` turns shaping on immediately. |
+   | `SQM_UPLOAD` | `92000` | kbit/s, ~92% of a 100 Mbps uplink |
+   | `SQM_DOWNLOAD` | `0` | kbit/s, `0` = download not shaped |
+   | `SQM_INTERFACE` | `pppoe-wan` for PPPoE, else `network.wan.device` | |
 
    Radio numbering differs per device. On the Dynalink DL-WRX36, `radio0` is 5 GHz and `radio1` is 2.4 GHz. The script aborts if an override points to a radio on the wrong band.
 
@@ -113,6 +117,42 @@ The script can run on a freshly reset router and can be re-run safely on an alre
    * **WAN:** not touched. The router keeps IPv6 from the ISP if the ISP provides it.
    * **HOME:** IPv6 enabled (RA + DHCPv6). The router does not advertise itself as an IPv6 DNS server, so the Pi-holes remain the only resolvers.
    * **IoT / Xbox:** IPv6 disabled. The firewall drops IPv6 from these networks.
+
+---
+
+1. **Performance and SQM**
+
+   * **Packet steering:** all CPUs (`network.globals.packet_steering=2`).
+   * **Flow offloading:** disabled (software and hardware). Offloading bypasses the qdisc and breaks SQM.
+   * **SQM:** the script installs `sqm-scripts` and `luci-app-sqm` with `apk` and creates the queue `sqm.wan`. The router needs internet for this step. Without internet, the script skips SQM and continues.
+
+   SQM settings: CAKE with `piece_of_cake.qos`, link layer `ethernet` with overhead `44`, and NAT-aware per-host fairness (`nat dual-srchost` / `nat dual-dsthost`).
+
+   SQM is created **disabled** by default, so you can measure the link without it first. Download is not shaped by default: shaping 1 Gbps ingress is CPU-bound on the IPQ8074 (DL-WRX36).
+
+   Test procedure for a 1000/100 Mbps link:
+
+   1. Run the [Waveform bufferbloat test](https://www.waveform.com/tools/bufferbloat) with SQM disabled. Note the speeds and the latency under load.
+   2. Enable SQM:
+
+      ```sh
+      uci set sqm.wan.enabled=1
+      uci commit sqm
+      /etc/init.d/sqm restart
+      ```
+
+   3. Run the test again. Upload latency under load should drop.
+   4. If the download latency under load rose by more than ~10-15 ms in step 1, shape the download too. Watch `htop` during the test: if one core hits 100%, lower the value.
+
+      ```sh
+      uci set sqm.wan.download=850000
+      uci commit sqm
+      /etc/init.d/sqm restart
+      ```
+
+   Base `SQM_UPLOAD` on the **measured** upload, not the contracted one. For example, with 95 Mbps measured, use ~87000-90000.
+
+   If you configure PPPoE after running the script, set `uci set sqm.wan.interface=pppoe-wan`.
 
 ---
 
