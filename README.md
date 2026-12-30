@@ -32,7 +32,7 @@ The script can run on a freshly reset router and can be re-run safely on an alre
 
 ---
 
-1. **Connect to the router**
+2. **Connect to the router**
 
    ```bash
    ssh root@192.168.1.1
@@ -40,7 +40,7 @@ The script can run on a freshly reset router and can be re-run safely on an alre
 
 ---
 
-1. **Confirm that the file was uploaded**
+3. **Confirm that the file was uploaded**
 
    ```sh
    ls -lh /root/setup-router-home-iot-xbox.sh
@@ -48,7 +48,7 @@ The script can run on a freshly reset router and can be re-run safely on an alre
 
 ---
 
-1. **Validate syntax before execution**
+4. **Validate syntax before execution**
 
    ```sh
    sh -n /root/setup-router-home-iot-xbox.sh
@@ -58,7 +58,7 @@ The script can run on a freshly reset router and can be re-run safely on an alre
 
 ---
 
-1. **Execute the script**
+5. **Execute the script**
 
    ```sh
    WIFI_COUNTRY='BR' \
@@ -82,7 +82,7 @@ The script can run on a freshly reset router and can be re-run safely on an alre
 
 ---
 
-1. **Back up the router off-device**
+6. **Back up the router off-device**
 
    `/root/backup/` is lost on a reset or sysupgrade. After the router works, save a full backup on your computer:
 
@@ -96,7 +96,7 @@ The script can run on a freshly reset router and can be re-run safely on an alre
 
 ---
 
-1. **Options**
+7. **Options**
 
    All options are environment variables:
 
@@ -120,7 +120,7 @@ The script can run on a freshly reset router and can be re-run safely on an alre
 
 ---
 
-1. **What the script changes on Wi-Fi**
+8. **What the script changes on Wi-Fi**
 
    * It enables the radios it uses. Fresh OpenWrt ships them disabled.
    * It sets the country code on those radios.
@@ -128,7 +128,7 @@ The script can run on a freshly reset router and can be re-run safely on an alre
 
 ---
 
-1. **IPv6**
+9. **IPv6**
 
    * **WAN:** not touched. The router keeps IPv6 from the ISP if the ISP provides it.
    * **HOME:** IPv6 enabled (RA + DHCPv6). The router does not advertise itself as an IPv6 DNS server, so the Pi-holes remain the only resolvers.
@@ -136,7 +136,7 @@ The script can run on a freshly reset router and can be re-run safely on an alre
 
 ---
 
-1. **Performance and SQM**
+10. **Performance and SQM**
 
    * **Packet steering:** all CPUs (`network.globals.packet_steering=2`).
    * **Flow offloading:** disabled (software and hardware). Offloading bypasses the qdisc and breaks SQM.
@@ -183,7 +183,7 @@ The script can run on a freshly reset router and can be re-run safely on an alre
 
 ---
 
-1. **Connection Warning**
+11. **Connection Warning**
 
    Perform this procedure while connected via an Ethernet cable to one of the following ports:
 
@@ -241,7 +241,7 @@ After running the script, first confirm that the redirect chain was created.
 
 ---
 
-1. **Verify IoT VLAN firewall**
+2. **Verify IoT VLAN firewall**
 
    ```sh
    nft list chain inet fw4 forward_iot
@@ -256,7 +256,7 @@ After running the script, first confirm that the redirect chain was created.
 
 ---
 
-1. **Verify Xbox VLAN firewall**
+3. **Verify Xbox VLAN firewall**
 
    ```sh
    nft list chain inet fw4 forward_xbox
@@ -271,7 +271,7 @@ After running the script, first confirm that the redirect chain was created.
 
 ---
 
-1. **Test static DNS configuration — IoT**
+4. **Test static DNS configuration — IoT**
 
    This test must be executed **from a device connected to the IoT network**, not directly from the router.
 
@@ -311,7 +311,7 @@ After running the script, first confirm that the redirect chain was created.
 
 ---
 
-1. **Test static DNS configuration — Xbox**
+5. **Test static DNS configuration — Xbox**
 
    From a device on the Xbox VLAN, execute:
 
@@ -347,7 +347,7 @@ After running the script, first confirm that the redirect chain was created.
 
 ---
 
-1. **Confirm redirection using tcpdump**
+6. **Confirm redirection using tcpdump**
 
    While executing queries on the IoT network, capture traffic on the router:
 
@@ -365,7 +365,7 @@ After running the script, first confirm that the redirect chain was created.
 
 ---
 
-1. **Verify nftables counters**
+7. **Verify nftables counters**
 
    The redirect chain has no counters. Check the counters of the forward rules instead. A redirected query is counted by the rule that accepts DNS to `192.168.1.3`.
 
@@ -381,7 +381,7 @@ After running the script, first confirm that the redirect chain was created.
 
 ---
 
-1. **Test DNS resolution directly on Pi-hole instances**
+8. **Test DNS resolution directly on Pi-hole instances**
 
    From the router command line:
 
@@ -397,7 +397,7 @@ After running the script, first confirm that the redirect chain was created.
 
 ---
 
-1. **Target Architecture**
+9. **Target Architecture**
 
    The resulting network flow operates as follows:
 
@@ -422,7 +422,7 @@ After running the script, first confirm that the redirect chain was created.
 
 ---
 
-1. **Known Limits**
+10. **Known Limits**
 
    * **Single redirect target:** redirected queries all go to `192.168.1.3`. If it is down, clients with a hardcoded DNS cannot resolve names. DHCP clients still have `192.168.1.4`.
    * **Existing connections:** a conntrack entry created before the firewall loaded is not redirected until it expires (about 30-180 s for UDP).
@@ -430,7 +430,7 @@ After running the script, first confirm that the redirect chain was created.
 
 ---
 
-1. **DNS-over-TLS (DoT) Handling**
+11. **DNS-over-TLS (DoT) Handling**
 
    DNS-over-TLS utilizes the following ports:
 
@@ -455,7 +455,7 @@ After running the script, first confirm that the redirect chain was created.
 
 ---
 
-1. **DNS-over-HTTPS (DoH) Handling**
+12. **DNS-over-HTTPS (DoH) Handling**
 
    The current script **does not block DoH over HTTPS/443**. A device with built-in DoH bypasses the Pi-hole.
 
@@ -469,7 +469,7 @@ After running the script, first confirm that the redirect chain was created.
 
 ---
 
-1. **Information to Collect for Troubleshooting**
+13. **Information to Collect for Troubleshooting**
 
    If issues arise, collect and provide the output of these commands:
 
