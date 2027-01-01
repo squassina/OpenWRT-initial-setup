@@ -13,5 +13,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: shellcheck -s sh --severity=warning setup-router-home-iot-xbox.sh allow-iot-to-port test.sh
+      - run: shellcheck -s sh --severity=warning setup-router-home-iot-xbox.sh allow-iot-to-port tune-sqm.sh test.sh test-tune-sqm.sh
       - run: sh test.sh
+      - run: sh test-tune-sqm.sh
