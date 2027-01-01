@@ -710,7 +710,7 @@ chain iot_xbox_dns_redirect {
 }
 EOF
 
-# Flow offloading bypasses the qdisc and breaks SQM.
+# Hardware offloading bypasses SQM. tune-sqm.sh checks if software offloading helps.
 uci set firewall.@defaults[0].flow_offloading="0"
 uci set firewall.@defaults[0].flow_offloading_hw="0"
 

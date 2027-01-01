@@ -141,7 +141,7 @@ The script can run on a freshly reset router and can be re-run safely on an alre
 10. **Performance and SQM**
 
    * **Packet steering:** all CPUs (`network.globals.packet_steering=2`).
-   * **Flow offloading:** disabled (software and hardware). Offloading bypasses the qdisc and breaks SQM.
+   * **Flow offloading:** disabled (software and hardware). Hardware offloading bypasses SQM. Software offloading may work with it: `tune-sqm.sh` measures that.
    * **SQM:** the script installs `sqm-scripts` and `luci-app-sqm` with `apk` and creates the queue `sqm.wan`. The router needs internet for this step. Without internet, the script skips SQM and continues.
 
    SQM settings: CAKE with `piece_of_cake.qos`, link layer `ethernet` with overhead `44`, and NAT-aware per-host fairness (`nat dual-srchost` / `nat dual-dsthost`).
@@ -157,31 +157,81 @@ The script can run on a freshly reset router and can be re-run safely on an alre
 
    Download is not shaped. Unshaped, it only adds +3 to +7 ms. Shaped at `850000`, the IPQ8074 (DL-WRX36) delivers only 357-449 Mbps. No core saturated during that test (`mpstat`: `%soft` at most ~66% per core), so the limit is probably lock contention on the single CAKE instance on `ifb4wan`, not raw CPU.
 
-   To re-tune on a different link:
-
-   1. Run the script with `SQM_ENABLED=0`, then run the bufferbloat test. Note the speeds and the latency under load.
-   2. Enable SQM:
-
-      ```sh
-      uci set sqm.wan.enabled=1
-      uci commit sqm
-      /etc/init.d/sqm restart
-      ```
-
-   3. Run the test again. Upload latency under load should drop.
-   4. If the download latency under load rose by more than ~10-15 ms in step 1, try shaping the download too. Compare the measured download with the configured value: on the DL-WRX36, `850000` delivered less than half of it.
-
-      ```sh
-      uci set sqm.wan.download=850000
-      uci commit sqm
-      /etc/init.d/sqm restart
-      ```
-
-   Base `SQM_UPLOAD` on the **measured** upload, not the contracted one: ~90-92% of it. To change it later: `uci set sqm.wan.upload=<kbit/s>; uci commit sqm; /etc/init.d/sqm restart`.
+   These values fit that link only. For another connection, see [Tuning SQM for Your Connection](#tuning-sqm-for-your-connection).
 
    `/etc/init.d/sqm restart` may print `Cannot find specified qdisc` for `ingress`. This is harmless: with download `0` there is no ingress qdisc to remove.
 
    If you configure PPPoE after running the script, set `uci set sqm.wan.interface=pppoe-wan`.
+
+---
+
+## Tuning SQM for Your Connection
+
+`tune-sqm.sh` finds the best `SQM_UPLOAD` and `SQM_DOWNLOAD` for your link, and checks if flow offloading helps. Run it after the first setup, and again when you change ISP, plan or router.
+
+It runs **on your computer**, not on the router. You need:
+
+* Linux with `ssh`, `curl` and `ping`. A live USB works.
+* A cable to one of the HOME ports (LAN1-LAN3). Wi-Fi adds its own latency.
+* No VPN, and no other downloads or streams on the network.
+* About 20 minutes. On a 1 Gbps link it transfers about 30 GB, so check your data cap.
+
+```sh
+sh tune-sqm.sh
+```
+
+The script:
+
+1. Measures speed and added latency without SQM.
+2. Tries upload rates from 88% to 97% of the measured upload.
+3. Tries download rates of 40%, 60% and 85%, only if the unshaped download adds more than 10 ms.
+4. Tries the best result with software flow offloading, and hardware offloading without SQM. Modes the router does not support are skipped.
+5. Compares the winner with your current setting.
+
+It picks the fastest setting that adds at most 5 ms on upload and 10 ms on download. Nothing is saved: at the end, or if you press Ctrl-C, it restores the SQM and offloading settings saved on the router. If the connection to the router is lost, reboot the router to restore them.
+
+If it finds something better, it prints the commands to save it. Also pass the values the next time you run the setup script, which otherwise goes back to its defaults:
+
+```sh
+SQM_UPLOAD=<kbit/s> SQM_DOWNLOAD=<kbit/s> sh /root/setup-router-home-iot-xbox.sh
+```
+
+The setup script always turns flow offloading off. If offloading wins, repeat the printed firewall commands after each setup run.
+
+How to read the output:
+
+* **Setting** is `upload/download` in kbit/s, or `off` without SQM. `+sw` and `+hw` mean software and hardware flow offloading.
+* **Speed** comes from the network card of your computer, so it is a little higher than what speed test sites report.
+* **CPU** is the busiest core. If a shaped download is much slower than its configured rate, the router cannot shape that fast, even if no core reaches 100%. Leave the download unshaped.
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `ROUTER` | `192.168.1.1` | Router IP address |
+| `MAX_UP_MS` / `MAX_DOWN_MS` | `5` / `10` | Highest accepted added latency, in ms |
+| `PING_HOST` | `1.1.1.1` | Host used to measure latency |
+| `IPERF_SERVER` | not set | See [Using iperf3](#using-iperf3) |
+| `DOWN_URL` / `UP_URL` | Cloudflare speed test | Set your own if Cloudflare refuses requests. `UP_URL` must accept a 25 MB `POST`. |
+
+### Using iperf3
+
+By default the script loads the link with the Cloudflare speed test, which answers from a location near you. To use `iperf3` instead:
+
+```sh
+IPERF_SERVER=auto sh tune-sqm.sh
+```
+
+`auto` reads the public list at [iperf3serverlist.net](https://iperf3serverlist.net/), pings every server, speed-tests the 5 nearest and uses the best one. To choose the server yourself, give a host and its port or port range. Busy ports are skipped:
+
+```sh
+IPERF_SERVER=<host>:<first port>-<last port> sh tune-sqm.sh
+```
+
+* The server must be on the internet. A test against the router or a HOME computer does not cross the WAN.
+* The script warns if the server is over 80 ms away: it may not reach full speed in time.
+* Public servers are shared, and each port serves one test at a time.
+* If the baseline speed is clearly below your plan, the server is the bottleneck. Stop and use another one, or Cloudflare.
+
+To check the result independently, run the [Waveform bufferbloat test](https://www.waveform.com/tools/bufferbloat) before and after.
 
 ---
 
