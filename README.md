@@ -48,13 +48,15 @@ The script can run on a freshly reset router and can be re-run safely on an alre
 
 ---
 
-4. **Validate syntax before execution**
+4. **Connection Warning**
 
-   ```sh
-   sh -n /root/setup-router-home-iot-xbox.sh
-   ```
+   Run the next step while connected via an Ethernet cable to one of the following ports:
 
-   Expected output: none. If an error is returned, **do not execute the script**.
+   * LAN1
+   * LAN2
+   * LAN3
+
+   **Do not use LAN4/Xbox to manage the router.** LAN4 is dedicated to the Xbox network.
 
 ---
 
@@ -78,7 +80,7 @@ The script can run on a freshly reset router and can be re-run safely on an alre
    /root/backup/
    ```
 
-   If the script fails, it prints the restore commands for that backup.
+   If the script fails, it prints the restore commands for that backup. It also fails if the interfaces, the DNS redirect or the IoT/Xbox firewall rules are not active at the end.
 
 ---
 
@@ -92,7 +94,7 @@ The script can run on a freshly reset router and can be re-run safely on an alre
 
    Restore it with LuCI (*System → Backup / Flash Firmware → Restore backup*) or with `sysupgrade -r <file>` on the router.
 
-   The backup contains the Wi-Fi keys. **Do not commit it to this repository.**
+   The backup contains the Wi-Fi keys. `.gitignore` covers this file name.
 
 ---
 
@@ -110,7 +112,7 @@ The script can run on a freshly reset router and can be re-run safely on an alre
    | `HOME_RADIO_2G` / `HOME_RADIO_5G` | auto-detected | Detected from `wireless.<radio>.band`. |
    | `IOT_RADIO` | `HOME_RADIO_2G` | Must be a 2.4 GHz radio. |
    | `ALLOW_HOME_TO_IOT` / `ALLOW_HOME_TO_XBOX` | `0` | `1` lets HOME open connections to IoT/Xbox. |
-   | `LAN_PORT_1..3` / `XBOX_PORT` | `lan1..3` / `lan4` | DSA port names |
+   | `LAN_PORT_1..3` / `XBOX_PORT` | `lan1..3` / `lan4` | DSA port names. All four must differ. |
    | `SQM_ENABLED` | `1` | `0` installs SQM disabled, to measure without it. |
    | `SQM_UPLOAD` | `105000` | kbit/s, ~92% of the measured 114 Mbps uplink |
    | `SQM_DOWNLOAD` | `0` | kbit/s, `0` = download not shaped |
@@ -183,18 +185,6 @@ The script can run on a freshly reset router and can be re-run safely on an alre
 
 ---
 
-11. **Connection Warning**
-
-   Perform this procedure while connected via an Ethernet cable to one of the following ports:
-
-   * LAN1
-   * LAN2
-   * LAN3
-
-   **Do not use LAN4/Xbox to manage the router.** LAN4 is dedicated to the Xbox network.
-
----
-
 ## Pi-hole Requirement
 
 Queries from IoT and Xbox reach the Pi-holes with source addresses in `192.168.50.0/24` and `192.168.51.0/24`. By default, Pi-hole answers only local requests and refuses these.
@@ -205,9 +195,15 @@ On **both** Pi-holes, set **Settings → DNS → Permit all origins**. The OpenW
 
 ## Allowing IoT to Reach a HOME Server
 
-`allow-iot-to-port` is a template, not a ready script. It opens one hole in the IoT isolation: IoT devices may reach **one** HOME host (`192.168.1.2`) on **one** TCP port. Typical uses are Home Assistant (`8123`) or an MQTT broker (`1883`, or `8883` with TLS).
+`allow-iot-to-port` opens one hole in the IoT isolation: IoT devices may reach **one** HOME host (`192.168.1.2`) on **one** TCP port. Typical uses are Home Assistant (`8123`) or an MQTT broker (`1883`, or `8883` with TLS).
 
-Replace both `<port>` with the real port, then paste the commands into the router shell. Each run creates a new rule, so running it twice duplicates the rule.
+For another host, edit `HOME_HOST` in the file. Copy it to the router, then run:
+
+```sh
+sh /root/allow-iot-to-port 8123
+```
+
+Running it again with the same port replaces the rule.
 
 ---
 
