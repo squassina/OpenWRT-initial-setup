@@ -1,10 +1,11 @@
+#!/bin/sh
 # ============================================================
-# Template: allow IoT -> one HOME host on one TCP port
+# Allow IoT -> one HOME host on one TCP port
 # ============================================================
 #
 # Opens a single hole in the IoT isolation: IoT devices
-# (192.168.50.0/24) may reach ONE HOME host (192.168.1.2)
-# on ONE TCP port. Direction is IoT -> HOME only.
+# (192.168.50.0/24) may reach ONE HOME host on ONE TCP port.
+# Direction is IoT -> HOME only.
 #
 # Typical use: sensors/bulbs talking to a server on HOME,
 # e.g. Home Assistant (8123) or an MQTT broker (1883).
@@ -12,27 +13,44 @@
 # Without this rule the iot zone has forward=REJECT to lan,
 # so IoT only reaches the internet and the Pi-hole DNS.
 #
-# Usage:
-#   Replace both <port> with the real port, then paste the
-#   commands into the router shell.
+# Usage (on the router):
+#   sh allow-iot-to-port 8123
 #
 # Notes:
-#   - Each run creates a new anonymous section (uci add):
-#     running it twice duplicates the rule.
-#   - src_ip is redundant: src='iot' already limits the source.
 #   - MQTT over TLS uses 8883. For UDP use proto='tcp udp'.
 #
 # ============================================================
 
-uci add firewall rule
-uci set firewall.@rule[-1].name='Allow-IoT-to-<port>'
-uci set firewall.@rule[-1].src='iot'
-uci set firewall.@rule[-1].src_ip='192.168.50.0/24'
-uci set firewall.@rule[-1].dest='lan'
-uci set firewall.@rule[-1].dest_ip='192.168.1.2'
-uci set firewall.@rule[-1].dest_port='<port>'
-uci set firewall.@rule[-1].proto='tcp'
-uci set firewall.@rule[-1].family='ipv4'
-uci set firewall.@rule[-1].target='ACCEPT'
+set -eu
+
+HOME_HOST='192.168.1.2'
+PORT="${1:-}"
+
+case "$PORT" in
+    ''|0*|*[!0-9]*|??????*) PORT=0 ;;
+esac
+if [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
+    echo "ERROR: usage: sh $0 <port>, with a port from 1 to 65535." >&2
+    exit 1
+fi
+
+# Named section: a second run replaces the rule instead of duplicating it.
+RULE="firewall.iot_to_home_$PORT"
+uci -q delete "$RULE" || true
+uci set "$RULE=rule"
+uci set "$RULE.name=Allow-IoT-to-$PORT"
+uci set "$RULE.src=iot"
+uci set "$RULE.dest=lan"
+uci set "$RULE.dest_ip=$HOME_HOST"
+uci set "$RULE.dest_port=$PORT"
+uci set "$RULE.proto=tcp"
+uci set "$RULE.family=ipv4"
+uci set "$RULE.target=ACCEPT"
+
+if ! fw4 check; then
+    uci revert firewall
+    echo "ERROR: fw4 validation failed. The rule was discarded." >&2
+    exit 1
+fi
 uci commit firewall
 /etc/init.d/firewall reload

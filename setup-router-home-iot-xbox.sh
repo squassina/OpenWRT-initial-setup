@@ -54,7 +54,7 @@
 #   Designed for OpenWrt 25.12+ / DSA.
 #
 # Example:
-#   sh setup-router.sh
+#   sh setup-router-home-iot-xbox.sh
 #   (prompts for the HOME and IoT Wi-Fi keys; passing HOME_WIFI_KEY /
 #   IOT_WIFI_KEY via the environment also works but lands in shell history)
 #
@@ -161,6 +161,10 @@ DNS2="192.168.1.4"
 
 BACKUP_DIR="/root/backup/home-iot-xbox-$(date +%Y%m%d-%H%M%S)"
 
+DNS_REDIRECT_DROPIN="/etc/nftables.d/91-iot-xbox-dns-redirect.nft"
+# Outside BACKUP_DIR, whose files are all copied to /etc/config on restore.
+DROPIN_BACKUP="$BACKUP_DIR.nft"
+
 # ------------------------------------------------------------
 # Helpers
 # ------------------------------------------------------------
@@ -173,6 +177,17 @@ die() {
     echo ""
     echo "ERROR: $*"
     exit 1
+}
+
+# wait_for <interface> <device>: poll until netifd has it up on that device.
+wait_for() {
+    tries=30
+    until [ "$(ubus call "network.interface.$1" status 2>/dev/null |
+        jsonfilter -e '@.up' -e '@.l3_device' 2>/dev/null | tr '\n' ' ')" = "true $2 " ]; do
+        tries=$((tries - 1))
+        [ "$tries" -gt 0 ] || die "Interface '$1' is not up on $2."
+        sleep 1
+    done
 }
 
 valid_key() {
@@ -193,6 +208,11 @@ on_exit() {
             echo ""
             echo "To restore the backed-up UCI files:"
             echo "  cp $BACKUP_DIR/* /etc/config/"
+            if [ -f "$DROPIN_BACKUP" ]; then
+                echo "  cp $DROPIN_BACKUP $DNS_REDIRECT_DROPIN"
+            else
+                echo "  rm -f $DNS_REDIRECT_DROPIN"
+            fi
             echo "  reboot"
         fi
     fi
@@ -210,6 +230,7 @@ echo ""
 
 command -v uci >/dev/null 2>&1 || die "uci not found."
 command -v service >/dev/null 2>&1 || die "service command not found."
+command -v fw4 >/dev/null 2>&1 || die "fw4 not found."
 
 [ "$(id -u)" = "0" ] || die "Run as root."
 
@@ -229,6 +250,9 @@ done
 for port in "$LAN_PORT_1" "$LAN_PORT_2" "$LAN_PORT_3" "$XBOX_PORT"; do
     [ -e "/sys/class/net/$port" ] || die "DSA port '$port' was not found."
 done
+
+DUPLICATE_PORTS="$(printf '%s\n' "$LAN_PORT_1" "$LAN_PORT_2" "$LAN_PORT_3" "$XBOX_PORT" | sort | uniq -d)"
+[ -z "$DUPLICATE_PORTS" ] || die "Port '$DUPLICATE_PORTS' is assigned twice. LAN_PORT_1..3 and XBOX_PORT must all differ, or Xbox and HOME share a port."
 
 # br-lan.1 = this script already ran; re-running is supported.
 LAN_DEVICE="$(uci -q get network.lan.device || true)"
@@ -251,8 +275,8 @@ echo "IoT SSID            : $IOT_SSID"
 echo "Wi-Fi country       : $WIFI_COUNTRY"
 echo "Xbox port           : $XBOX_PORT"
 echo ""
-echo "WARNING: LAN4/Xbox will be removed from the normal LAN."
-echo "Use HOME Wi-Fi or LAN1-LAN3 for administration."
+echo "WARNING: $XBOX_PORT (Xbox) will be removed from the normal LAN."
+echo "Use HOME Wi-Fi or $LAN_PORT_1/$LAN_PORT_2/$LAN_PORT_3 for administration."
 echo ""
 
 # ------------------------------------------------------------
@@ -268,6 +292,7 @@ cp \
     /etc/config/firewall \
     "$BACKUP_DIR"/
 [ -f /etc/config/sqm ] && cp /etc/config/sqm "$BACKUP_DIR"/
+[ -f "$DNS_REDIRECT_DROPIN" ] && cp "$DNS_REDIRECT_DROPIN" "$DROPIN_BACKUP"
 
 echo "Backup saved to: $BACKUP_DIR"
 
@@ -326,7 +351,9 @@ uci set network.globals.packet_steering="2"
 uci commit network
 
 service network reload
-sleep 4
+wait_for lan br-lan.1
+wait_for iot br-iot
+wait_for xbox "br-lan.$XBOX_VLAN"
 
 # ------------------------------------------------------------
 # WIRELESS
@@ -383,7 +410,6 @@ uci set wireless.iot.disabled="0"
 
 uci commit wireless
 wifi reload
-sleep 3
 
 # ------------------------------------------------------------
 # DHCP
@@ -454,7 +480,6 @@ uci commit dhcp
 
 service dnsmasq restart
 service odhcpd restart 2>/dev/null || true
-sleep 2
 
 # ------------------------------------------------------------
 # FIREWALL
@@ -624,9 +649,6 @@ uci set firewall.iot_dns2.proto="tcp udp"
 uci set firewall.iot_dns2.family="ipv4"
 uci set firewall.iot_dns2.target="ACCEPT"
 
-# DNS redirect is implemented by the generated nftables drop-in below.
-# Do not use src_dip with multiple negated addresses: fw4/UCI rejects it.
-
 uci set firewall.iot_block_dot="rule"
 uci set firewall.iot_block_dot.name="Block-IoT-External-DNS-over-TLS"
 uci set firewall.iot_block_dot.src="iot"
@@ -658,9 +680,6 @@ uci set firewall.xbox_dns2.proto="tcp udp"
 uci set firewall.xbox_dns2.family="ipv4"
 uci set firewall.xbox_dns2.target="ACCEPT"
 
-# DNS redirect is implemented by the generated nftables drop-in below.
-# Do not use src_dip with multiple negated addresses: fw4/UCI rejects it.
-
 uci set firewall.xbox_block_dot="rule"
 uci set firewall.xbox_block_dot.name="Block-Xbox-External-DNS-over-TLS"
 uci set firewall.xbox_block_dot.src="xbox"
@@ -679,7 +698,6 @@ uci set firewall.xbox_block_dot.target="REJECT"
 #
 # Approved Pi-hole destinations are left untouched. Every other
 # IPv4 DNS query from IoT/Xbox is DNATed to DNS1.
-DNS_REDIRECT_DROPIN="/etc/nftables.d/91-iot-xbox-dns-redirect.nft"
 mkdir -p /etc/nftables.d
 
 cat > "$DNS_REDIRECT_DROPIN" <<EOF
@@ -696,14 +714,17 @@ EOF
 uci set firewall.@defaults[0].flow_offloading="0"
 uci set firewall.@defaults[0].flow_offloading_hw="0"
 
+# fw4 also reads uncommitted UCI changes: check first, so that a bad
+# ruleset is never saved for the next boot to load.
+if ! fw4 check; then
+    uci revert firewall
+    rm -f "$DNS_REDIRECT_DROPIN"
+    [ -f "$DROPIN_BACKUP" ] && cp "$DROPIN_BACKUP" "$DNS_REDIRECT_DROPIN"
+    die "fw4 validation failed. Firewall changes were discarded."
+fi
 uci commit firewall
 
-if command -v fw4 >/dev/null 2>&1; then
-    fw4 check || die "fw4 validation failed. Firewall was not restarted."
-fi
-
 service firewall restart
-sleep 2
 
 # ------------------------------------------------------------
 # SQM
@@ -739,8 +760,14 @@ if [ -x /etc/init.d/sqm ]; then
     uci commit sqm
 
     /etc/init.d/sqm enable
-    /etc/init.d/sqm restart || true
-    SQM_STATUS="installed, enabled=$SQM_ENABLED"
+    /etc/init.d/sqm restart || echo "WARNING: sqm restart failed."
+    if [ "$SQM_ENABLED" != "1" ]; then
+        SQM_STATUS="installed, disabled"
+    elif tc qdisc show dev "$SQM_INTERFACE" 2>/dev/null | grep -q cake; then
+        SQM_STATUS="active"
+    else
+        SQM_STATUS="enabled but NOT active: no CAKE queue on $SQM_INTERFACE (WAN down?)"
+    fi
 else
     echo "WARNING: sqm-scripts not installed (no internet?). SQM skipped."
     SQM_STATUS="NOT installed"
@@ -823,8 +850,8 @@ uci -q get dhcp.xbox.ra || true
 echo ""
 echo "--- DNS redirect configuration ---"
 echo "nftables drop-in:"
-if [ -f /etc/nftables.d/91-iot-xbox-dns-redirect.nft ]; then
-    sed 's/^/  /' /etc/nftables.d/91-iot-xbox-dns-redirect.nft
+if [ -f "$DNS_REDIRECT_DROPIN" ]; then
+    sed 's/^/  /' "$DNS_REDIRECT_DROPIN"
 else
     echo "  MISSING"
 fi
@@ -880,17 +907,18 @@ echo "  tcpdump -ni br-iot 'udp port 53 or tcp port 53'"
 echo "  tcpdump -ni br-lan.$XBOX_VLAN 'udp port 53 or tcp port 53'"
 echo ""
 echo "nftables counters:"
-echo "  nft list chain inet fw4 dstnat"
 echo "  nft list chain inet fw4 forward_iot"
 echo "  nft list chain inet fw4 forward_xbox"
 echo ""
 echo ""
 echo "--- DNS reachability from router ---"
+DNS_FAILED=""
 for dns in "$DNS1" "$DNS2"; do
     if nslookup openwrt.org "$dns" >/dev/null 2>&1; then
         echo "$dns: OK"
     else
         echo "$dns: FAILED (or nslookup unavailable)"
+        DNS_FAILED="$DNS_FAILED $dns"
     fi
 done
 
@@ -905,6 +933,30 @@ echo "--- DSA VLAN state ---"
 if command -v bridge >/dev/null 2>&1; then
     bridge vlan show || true
 fi
+
+# The output above is informative. These checks decide the exit code.
+wait_for lan br-lan.1
+wait_for iot br-iot
+wait_for xbox "br-lan.$XBOX_VLAN"
+
+[ "$(nft list chain inet fw4 iot_xbox_dns_redirect 2>/dev/null | grep -c "dnat ip to $DNS1:53")" = "4" ] ||
+    die "DNS redirect is not active: expected 4 rules in chain iot_xbox_dns_redirect."
+
+for zone in iot:IoT xbox:Xbox; do
+    chain="$(nft list chain inet fw4 "forward_${zone%:*}" 2>/dev/null)" ||
+        die "Firewall zone '${zone%:*}' is not active."
+    for rule in "Allow-${zone#*:}-DNS-$DNS1" "Allow-${zone#*:}-DNS-$DNS2" \
+        "Block-${zone#*:}-External-DNS-over-TLS" "Block-${zone#*:}-IPv6-WAN"; do
+        case "$chain" in
+            *"$rule\""*) ;;
+            *) die "Firewall rule '$rule' is not active." ;;
+        esac
+    done
+    case "$chain" in
+        *"Accept ${zone%:*} to lan forwarding"*)
+            die "Zone '${zone%:*}' can reach all of HOME. Remove the ${zone%:*} -> lan forwarding from /etc/config/firewall." ;;
+    esac
+done
 
 echo ""
 echo "============================================================"
@@ -940,7 +992,11 @@ echo "Backup:"
 echo "  $BACKUP_DIR"
 echo ""
 echo "IMPORTANT:"
-echo "  LAN1-LAN3 = HOME"
-echo "  LAN4       = Xbox"
-echo "  Do not administer the router through LAN4."
+echo "  HOME ports : $LAN_PORT_1 $LAN_PORT_2 $LAN_PORT_3"
+echo "  Xbox port  : $XBOX_PORT"
+echo "  Do not administer the router through $XBOX_PORT."
+if [ -n "$DNS_FAILED" ]; then
+    echo ""
+    echo "WARNING: no DNS answer from:$DNS_FAILED. Clients need these Pi-holes."
+fi
 echo "============================================================"
